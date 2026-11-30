@@ -434,6 +434,9 @@ do {
     progress.onGameEvent = { e in previousGameEvent?(e); memoryReclaim.gameEvent(e) }
     memoryReclaim.start()
     DebugControl.memoryReclaim = memoryReclaim
+    // Lower SteamOS's GPU budget while macOS is under memory pressure (virglrenderer 0025).
+    let gpuBudget = GPUBudgetGovernor(baseMiB: options.gpuBudgetMiB)
+    if options.dynamicGpuBudget { gpuBudget.start() } else { log("gpu: dynamic budget off (--no-dynamic-gpu-budget)") }
     let gamepad = padPorts.isEmpty ? nil : GamepadBridge(ports: padPorts, settings: settings, typeOverride: options.padType)
     progress.onShutdown = { [weak gamepad] _ in gamepad?.guestStopping() }
     let sound = SoundControl()

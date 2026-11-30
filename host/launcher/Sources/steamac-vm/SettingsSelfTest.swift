@@ -131,6 +131,7 @@ enum SettingsSelfTest {
             + sharedLibrarySelfCheck()
             + GameSessionTracker.selfCheck()
             + MemoryReclaim.selfCheck()
+            + GPUBudgetGovernor.selfCheck()
         var lowDPI = Options()
         lowDPI.dpi = 50
         lowDPI.displayWidth = 8192
