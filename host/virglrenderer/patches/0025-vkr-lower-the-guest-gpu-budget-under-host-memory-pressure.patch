@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: steamac <steamac@local>
+Date: Mon, 30 Nov 2026 00:00:00 +0000
+Subject: [PATCH] vkr: let the VMM lower the guest GPU budget while the host is
+ short of memory
+
+0016 clamps the device-local heaps, and the VK_EXT_memory_budget budget, to
+VKR_GPU_BUDGET_MIB once, at startup. Titles exceed it anyway (Half Sword,
+UE5, on a 24 GB Mac with a 6144 MiB budget: 7 to 8.3 GiB of live Venus memory
+for 23 minutes), and on unified memory that device memory cannot be
+compressed: macOS compresses and swaps the guest's RAM instead (12 GiB of it
+compressed, 1.3 GiB resident, the host at memory pressure "warning").
+
+virgl_renderer_vkr_set_gpu_budget_mib() sets the budget guest budget queries
+report from then on, at most the clamp; 0 restores the clamp. Heap sizes do
+not change, only heapBudget, and it may go below heapUsage: titles that follow
+the budget (vkd3d-proton reports it as DXGI's QueryVideoMemoryInfo budget,
+which Unreal sizes and evicts its texture pool by; DXVK likewise) then give
+memory back. vkGetPhysicalDeviceMemoryProperties2 with a budget struct is a
+live query, so a change reaches the guest on its next query. The value is an
+atomic read on every query, settable from any thread.
+
+Manual check in a throwaway guest: test/memory_budget.c prints each heap's
+budget; with the VMM lowering it, the local heap's budget drops to the new
+value.
+---
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index 9488f66c..76c05988 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -10,6 +10,9 @@
+ #include "vkr_context.h"
+ #include "vkr_device.h"
+ #include "vkr_instance.h"
++#include "virglrenderer.h"
++
++#include <stdatomic.h>
+ 
+ #ifdef HAVE_LINUX_UDMABUF_H
+ #include <fcntl.h>
+@@ -223,6 +226,24 @@ vkr_physical_device_init_id_properties(struct vkr_physical_device *physical_dev)
+               props12.shaderDenormFlushToZeroFloat32, props12.shaderDenormPreserveFloat32);
+    }
+ }
++/* The VMM lowers the guest's budget while the host is short of memory: titles that follow
++ * VK_EXT_memory_budget (vkd3d-proton reports it as DXGI's budget; Unreal sizes and evicts
++ * its texture pool by it) then give device memory back, which unified memory cannot
++ * compress, and guest RAM keeps more room. 0 = the VKR_GPU_BUDGET_MIB clamp only.
++ */
++static atomic_uint vkr_gpu_budget_now_mib;
++
++void
++virgl_renderer_vkr_set_gpu_budget_mib(uint32_t mib)
++{
++   if (atomic_exchange(&vkr_gpu_budget_now_mib, mib) == mib)
++      return;
++   if (mib)
++      vkr_log("GPU budget: guest budget now %u MiB", mib);
++   else
++      vkr_log("GPU budget: guest budget back to VKR_GPU_BUDGET_MIB");
++}
++
+ /* Apple unified RAM also backs guest RAM. Report the launcher's GPU working-set
+  * allowance instead of the entire Mac's RAM, consistently for every Vulkan
+  * consumer (DXVK, vkd3d, zink and native games), not just Steam's launch wrapper.
+@@ -870,13 +891,25 @@ vkr_dispatch_vkGetPhysicalDeviceMemoryProperties2(
+     * usage remains the driver's real estimate (it may exceed its budget).
+     */
+    args->pMemoryProperties->memoryProperties = physical_dev->memory_properties;
++   const VkPhysicalDeviceMemoryProperties *props = &physical_dev->memory_properties;
++   const uint32_t now_mib = atomic_load(&vkr_gpu_budget_now_mib);
++   uint32_t local_heaps = 0;
++   for (uint32_t i = 0; i < props->memoryHeapCount; i++)
++      local_heaps += !!(props->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT);
++   const VkDeviceSize now_limit =
++      now_mib && local_heaps ? ((VkDeviceSize)now_mib << 20) / local_heaps : 0;
+    for (VkBaseOutStructure *p = args->pMemoryProperties->pNext; p; p = p->pNext) {
+       if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT) {
+          VkPhysicalDeviceMemoryBudgetPropertiesEXT *budget = (void *)p;
+-         for (uint32_t i = 0; i < physical_dev->memory_properties.memoryHeapCount; i++) {
+-            const VkDeviceSize size = physical_dev->memory_properties.memoryHeaps[i].size;
++         for (uint32_t i = 0; i < props->memoryHeapCount; i++) {
++            const VkDeviceSize size = props->memoryHeaps[i].size;
+             if (budget->heapBudget[i] > size)
+                budget->heapBudget[i] = size;
++            /* The host is short of memory: a lower budget, below the usage if need be,
++             * so that the title evicts. */
++            if (now_limit && (props->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
++                budget->heapBudget[i] > now_limit)
++               budget->heapBudget[i] = now_limit;
+          }
+       }
+    }
+diff --git a/src/virglrenderer.h b/src/virglrenderer.h
+index 7ffdffd9..50f5eba8 100644
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -415,6 +415,12 @@ VIRGL_EXPORT int virgl_renderer_get_poll_fd(void);
+ 
+ VIRGL_EXPORT int virgl_renderer_execute(void *execute_args, uint32_t execute_size);
+ 
++/* Venus: the GPU memory budget, in MiB, that guest VK_EXT_memory_budget queries report from
++ * now on (at most the VKR_GPU_BUDGET_MIB clamp); 0 restores the clamp. Callable from any
++ * thread at any time.
++ */
++VIRGL_EXPORT void virgl_renderer_vkr_set_gpu_budget_mib(uint32_t mib);
++
+ #define VIRGL_RENDERER_CONTEXT_FLAG_CAPSET_ID_MASK 0xff
+ 
+ VIRGL_EXPORT int virgl_renderer_context_create_with_flags(uint32_t ctx_id,

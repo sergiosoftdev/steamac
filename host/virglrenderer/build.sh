@@ -55,6 +55,11 @@
 # teardown, i.e. freed memory). Unattached and non-shm reply streams stay fatal; destroy
 # lines name the context. The ring/main-thread interleaving is not reproduced here (no
 # host-only ring harness); reply-resource.py and context-diagnostics.py still pass.
+# Patch 0025 adds virgl_renderer_vkr_set_gpu_budget_mib(): the VMM lowers the budget guest
+# VK_EXT_memory_budget queries report (at most 0016's clamp; 0 restores it) while macOS is
+# under memory pressure, so titles that follow it (vkd3d-proton -> DXGI budget -> Unreal's
+# texture pool) give back device memory, which unified memory cannot compress. Heap sizes do
+# not change. test/memory_budget.c in a throwaway guest shows the local heap's budget follow.
 #
 # Installation never rewrites a file in place (a running VM may have the dylib mapped): meson
 # installs into a staging DESTDIR and every file is moved into work/out/host (new inode).
