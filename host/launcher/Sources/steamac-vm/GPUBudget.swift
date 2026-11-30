@@ -58,6 +58,15 @@ final class GPUBudgetGovernor {
         log("gpu: budget \(mib) MiB for SteamOS (host memory pressure \(pressure))")
     }
 
+    /// Control FIFO `gpu-budget LEVEL`: as if macOS had reported LEVEL.
+    func control(_ args: [String]) {
+        guard let level = args.first, ["normal", "warning", "critical"].contains(level) else {
+            log("control: gpu-budget normal|warning|critical"); return
+        }
+        guard setter != nil else { log("control: gpu-budget: this virglrenderer has no setter"); return }
+        apply(level)
+    }
+
     /// --selftest-settings: the levels.
     static func selfCheck() -> [String] {
         var failures: [String] = []

@@ -47,6 +47,8 @@ import Foundation
 ///   reclaim-memory        ask SteamOS to drop its page cache and compact memory now (MemoryReclaim)
 ///   memory-pressure LEVEL apply macOS memory pressure LEVEL (normal, warning, critical) to MemoryReclaim
 ///                         as if macOS had reported it
+///   gpu-budget LEVEL      apply macOS memory pressure LEVEL (normal, warning, critical) to SteamOS's
+///                         GPU budget as if macOS had reported it (GPUBudgetGovernor)
 ///   stats …               game statistics (GameStatsStore.control: state, flush, ask, press
 ///                         share|decline, dump PATH, reset-question)
 ///   stream-pin PIN        submit the four-digit PIN for a pending Moonlight pairing
@@ -55,6 +57,7 @@ enum DebugControl {
     nonisolated(unsafe) private static var settingsWindow: SettingsWindowController?
     nonisolated(unsafe) static var gameStats: GameSessionTracker?
     nonisolated(unsafe) static var memoryReclaim: MemoryReclaim?
+    nonisolated(unsafe) static var gpuBudget: GPUBudgetGovernor?
     nonisolated(unsafe) private static var gamepad: GamepadBridge?
 
     static func start(path: String, window wc: WindowController, progress: BootProgress,
@@ -247,6 +250,9 @@ enum DebugControl {
                 log("control: memory-pressure normal|warning|critical"); break
             }
             memoryReclaim.hostPressure(level)
+        case "gpu-budget":
+            guard let gpuBudget else { log("control: no GPU budget governor"); break }
+            gpuBudget.control(args)
         case "pad":
             guard let gamepad else { log("control: no gamepad bridge (--no-gamepad)"); break }
             gamepad.control(args)
